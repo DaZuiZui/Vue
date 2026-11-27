@@ -2,6 +2,7 @@ import {
   type Component,
   Fragment,
   type Plugin,
+  type Ref,
   type TestElement,
   createApp,
   defineComponent,
@@ -122,34 +123,76 @@ describe('api: createApp', () => {
     expect('Cannot unmount an app that is not mounted').toHaveBeenWarned()
   })
 
-  test('preserves an app mounted in the same container during cleanup', () => {
+  test('preserves the replacement app context when cleanup mounts the same functional root', async () => {
     const root = nodeOps.createElement('div')
-    const app = createApp(() => 'A')
-    const replacement = createApp(() => 'B')
+    const Root = () => inject<Ref<string>>('label')!.value
+    const app = createApp(Root)
+    const replacement = createApp(Root)
+    const label = ref('B')
+    app.provide('label', ref('A'))
+    replacement.provide('label', label)
     app.onUnmount(() => replacement.mount(root))
 
     app.mount(root)
+    expect(serializeInner(root)).toBe('A')
     app.unmount()
 
     expect('already an app instance mounted').toHaveBeenWarned()
     expect(serializeInner(root)).toBe('B')
+    label.value = 'updated'
+    await nextTick()
+    expect(serializeInner(root)).toBe('updated')
     replacement.unmount()
     expect(serializeInner(root)).toBe('')
   })
 
-  test('finishes unmounting when app cleanup throws', () => {
+  test('runs remaining app cleanups and surfaces the first error', () => {
     const root = nodeOps.createElement('div')
     const app = createApp(() => 'A')
+    const lastCleanup = vi.fn()
     app.onUnmount(() => {
-      throw new Error('cleanup failed')
+      throw new Error('first cleanup failed')
     })
+    app.onUnmount(() => {
+      throw new Error('second cleanup failed')
+    })
+    app.onUnmount(lastCleanup)
     app.mount(root)
 
-    expect(() => app.unmount()).toThrow('cleanup failed')
+    expect(() => app.unmount()).toThrow('first cleanup failed')
     expect(
       'Unhandled error during execution of app unmount cleanup',
-    ).toHaveBeenWarned()
+    ).toHaveBeenWarnedTimes(2)
+    expect(lastCleanup).toHaveBeenCalledTimes(1)
     expect(serializeInner(root)).toBe('')
+  })
+
+  test('can retry a failed component unmount without repeating app cleanup', () => {
+    const root = nodeOps.createElement('div')
+    const beforeUnmount = vi.fn().mockImplementationOnce(() => {
+      throw new Error('component unmount failed')
+    })
+    const app = createApp({ render: () => 'A', beforeUnmount })
+    const cleanup = vi.fn()
+    app.onUnmount(cleanup)
+    app.mount(root)
+
+    expect(() => app.unmount()).toThrow('component unmount failed')
+    expect(
+      'Unhandled error during execution of beforeUnmount hook',
+    ).toHaveBeenWarned()
+    expect(getCurrentInstance()).toBeNull()
+    expect(serializeInner(root)).toBe('A')
+    app.unmount()
+    expect(beforeUnmount).toHaveBeenCalledTimes(2)
+    expect(cleanup).toHaveBeenCalledTimes(1)
+    expect(serializeInner(root)).toBe('')
+
+    const replacement = createApp(() => 'B')
+    replacement.mount(root)
+    app.unmount()
+    expect('Cannot unmount an app that is not mounted').toHaveBeenWarned()
+    expect(serializeInner(root)).toBe('B')
   })
 
   test('provide', () => {

@@ -368,7 +368,8 @@ export function createAppAPI<HostElement>(
       ): any {
         if (mountState === AppMountState.CREATED) {
           // #5571
-          if (__DEV__ && (rootContainer as any).__vue_app__) {
+          const previousApp = (rootContainer as any).__vue_app__
+          if (__DEV__ && previousApp) {
             warn(
               `There is already an app instance mounted on the host container.\n` +
                 ` If you want to mount another app on the same host container,` +
@@ -398,7 +399,12 @@ export function createAppAPI<HostElement>(
             }
           }
 
-          if (isHydrate && hydrate) {
+          // A replacement app needs its own root instance, even for the same
+          // functional component. Its container holds the previous app's tree.
+          if (previousApp) {
+            render(null, rootContainer)
+          }
+          if (isHydrate && hydrate && !previousApp) {
             hydrate(vnode as VNode<Node, Element>, rootContainer as any)
           } else {
             render(vnode, rootContainer, namespace)
@@ -438,23 +444,37 @@ export function createAppAPI<HostElement>(
         if (mountState === AppMountState.MOUNTED) {
           mountState = AppMountState.UNMOUNTED
           const container = app._container
-          try {
-            callWithAsyncErrorHandling(
-              pluginCleanupFns,
-              app._instance,
-              ErrorCodes.APP_UNMOUNT_CLEANUP,
-            )
-          } finally {
-            // A cleanup callback may have mounted another app in this container.
-            if (container.__vue_app__ === app) {
-              delete container.__vue_app__
-              render(null, container)
-            }
-            if (__DEV__ || __FEATURE_PROD_DEVTOOLS__) {
-              app._instance = null
-              devtoolsUnmountApp(app)
+          let cleanupError: { value: unknown } | undefined
+          for (const cleanup of pluginCleanupFns) {
+            try {
+              callWithAsyncErrorHandling(
+                cleanup,
+                app._instance,
+                ErrorCodes.APP_UNMOUNT_CLEANUP,
+              )
+            } catch (err) {
+              cleanupError ??= { value: err }
             }
           }
+          pluginCleanupFns.length = 0
+
+          // A cleanup callback may have mounted another app in this container.
+          if (container.__vue_app__ === app) {
+            delete container.__vue_app__
+            try {
+              render(null, container)
+            } catch (err) {
+              // Keep an interrupted renderer teardown retryable.
+              container.__vue_app__ ??= app
+              mountState = AppMountState.MOUNTED
+              throw cleanupError ? cleanupError.value : err
+            }
+          }
+          if (__DEV__ || __FEATURE_PROD_DEVTOOLS__) {
+            app._instance = null
+            devtoolsUnmountApp(app)
+          }
+          if (cleanupError) throw cleanupError.value
         } else if (__DEV__) {
           warn(`Cannot unmount an app that is not mounted.`)
         }
