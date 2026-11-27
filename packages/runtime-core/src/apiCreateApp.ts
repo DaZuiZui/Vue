@@ -250,6 +250,12 @@ export type CreateAppFunction<HostElement> = (
 
 let uid = 0
 
+enum AppMountState {
+  CREATED,
+  MOUNTED,
+  UNMOUNTED,
+}
+
 export function createAppAPI<HostElement>(
   render: RootRenderFunction<HostElement>,
   hydrate?: RootHydrateFunction,
@@ -268,7 +274,7 @@ export function createAppAPI<HostElement>(
     const installedPlugins = new WeakSet()
     const pluginCleanupFns: Array<() => any> = []
 
-    let isMounted = false
+    let mountState = AppMountState.CREATED
 
     const app: App = (context.app = {
       _uid: uid++,
@@ -360,7 +366,7 @@ export function createAppAPI<HostElement>(
         isHydrate?: boolean,
         namespace?: boolean | ElementNamespace,
       ): any {
-        if (!isMounted) {
+        if (mountState === AppMountState.CREATED) {
           // #5571
           if (__DEV__ && (rootContainer as any).__vue_app__) {
             warn(
@@ -397,7 +403,7 @@ export function createAppAPI<HostElement>(
           } else {
             render(vnode, rootContainer, namespace)
           }
-          isMounted = true
+          mountState = AppMountState.MOUNTED
           app._container = rootContainer
           // for devtools and telemetry
           ;(rootContainer as any).__vue_app__ = app
@@ -429,18 +435,26 @@ export function createAppAPI<HostElement>(
       },
 
       unmount() {
-        if (isMounted) {
-          callWithAsyncErrorHandling(
-            pluginCleanupFns,
-            app._instance,
-            ErrorCodes.APP_UNMOUNT_CLEANUP,
-          )
-          render(null, app._container)
-          if (__DEV__ || __FEATURE_PROD_DEVTOOLS__) {
-            app._instance = null
-            devtoolsUnmountApp(app)
+        if (mountState === AppMountState.MOUNTED) {
+          mountState = AppMountState.UNMOUNTED
+          const container = app._container
+          try {
+            callWithAsyncErrorHandling(
+              pluginCleanupFns,
+              app._instance,
+              ErrorCodes.APP_UNMOUNT_CLEANUP,
+            )
+          } finally {
+            // A cleanup callback may have mounted another app in this container.
+            if (container.__vue_app__ === app) {
+              delete container.__vue_app__
+              render(null, container)
+            }
+            if (__DEV__ || __FEATURE_PROD_DEVTOOLS__) {
+              app._instance = null
+              devtoolsUnmountApp(app)
+            }
           }
-          delete app._container.__vue_app__
         } else if (__DEV__) {
           warn(`Cannot unmount an app that is not mounted.`)
         }

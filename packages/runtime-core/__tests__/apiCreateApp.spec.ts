@@ -85,6 +85,73 @@ describe('api: createApp', () => {
     expect(serializeInner(root)).toBe(``)
   })
 
+  // #16467
+  test('unmounting an app twice leaves its replacement mounted', () => {
+    const root = nodeOps.createElement('div')
+    const app = createApp(() => 'A')
+    const replacement = createApp(() => 'B')
+    const cleanup = vi.fn()
+    app.onUnmount(cleanup)
+
+    app.mount(root)
+    app.unmount()
+    replacement.mount(root)
+    app.unmount()
+
+    expect(serializeInner(root)).toBe('B')
+    expect(cleanup).toHaveBeenCalledTimes(1)
+    expect('Cannot unmount an app that is not mounted').toHaveBeenWarned()
+
+    const otherRoot = nodeOps.createElement('div')
+    app.mount(otherRoot)
+    expect(serializeInner(otherRoot)).toBe('')
+    expect('App has already been mounted').toHaveBeenWarned()
+  })
+
+  test('unmount can only run once when called from app cleanup', () => {
+    const root = nodeOps.createElement('div')
+    const app = createApp(() => 'A')
+    const cleanup = vi.fn().mockImplementationOnce(() => app.unmount())
+    app.onUnmount(cleanup)
+
+    app.mount(root)
+    app.unmount()
+
+    expect(cleanup).toHaveBeenCalledTimes(1)
+    expect(serializeInner(root)).toBe('')
+    expect('Cannot unmount an app that is not mounted').toHaveBeenWarned()
+  })
+
+  test('preserves an app mounted in the same container during cleanup', () => {
+    const root = nodeOps.createElement('div')
+    const app = createApp(() => 'A')
+    const replacement = createApp(() => 'B')
+    app.onUnmount(() => replacement.mount(root))
+
+    app.mount(root)
+    app.unmount()
+
+    expect('already an app instance mounted').toHaveBeenWarned()
+    expect(serializeInner(root)).toBe('B')
+    replacement.unmount()
+    expect(serializeInner(root)).toBe('')
+  })
+
+  test('finishes unmounting when app cleanup throws', () => {
+    const root = nodeOps.createElement('div')
+    const app = createApp(() => 'A')
+    app.onUnmount(() => {
+      throw new Error('cleanup failed')
+    })
+    app.mount(root)
+
+    expect(() => app.unmount()).toThrow('cleanup failed')
+    expect(
+      'Unhandled error during execution of app unmount cleanup',
+    ).toHaveBeenWarned()
+    expect(serializeInner(root)).toBe('')
+  })
+
   test('provide', () => {
     const Root = {
       setup() {
